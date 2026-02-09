@@ -4,7 +4,6 @@ import subprocess
 
 app = Flask(__name__)
 
-# (1) Secret en dur (détectable par secret scanning)
 app.config["SECRET_KEY"] = "dev-secret-do-not-use"
 ADMIN_TOKEN = "admin-token-do-not-use"
 
