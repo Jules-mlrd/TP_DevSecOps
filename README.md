@@ -7,7 +7,6 @@ Il est prêt à être présenté (architecture, pipeline CI/CD, contrôles de s�
 
 - `services/api-gateway` : microservice Flask jouant le rôle d'API gateway (`/health`, `/items`).
 - `services/catalog` : microservice Flask de catalogue (`/health`, `/items`, `/discount` corrigé).
-- `services/catalog_vuln` : version vulnérable du microservice (à utiliser sur une branche `vuln-demo`).
 - `monitoring/` : scripts `smoke.sh` et `supervision.sh` exécutés en CI.
 - `compose.staging.yml` : environnement Docker Compose pour le staging.
 - `.gitlab-ci.yml` : pipeline GitLab avec tests, scanners sécurité, déploiement et supervision (option GitLab).
@@ -43,9 +42,8 @@ BASE_URL=http://localhost:5001 bash monitoring/supervision.sh
 Pour suivre exactement le scénario du sujet :
 
 1. **Branche vulnérable** :
-   - Créer une branche : `git checkout -b vuln-demo`.
-   - Remplacer `services/catalog/app.py` par le contenu de `services/catalog_vuln/app.py`.
-   - Committer et pousser.
+   - Créer une branche : `git checkout -b vuln-demo` (déjà fait dans ce repo, elle contient le code vulnérable).
+   - Pousser : `git push -u origin vuln-demo`.
    - Résultat attendu : **pipeline rouge** (secrets, SAST, vulnérabilités, test `/discount` qui casse).
 
 2. **Branche corrigée (main)** :

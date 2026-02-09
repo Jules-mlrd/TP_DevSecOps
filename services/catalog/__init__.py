@@ -1,0 +1,4 @@
+"""
+Catalog service package marker.
+"""
+
