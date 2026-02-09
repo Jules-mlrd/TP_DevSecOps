@@ -7,6 +7,8 @@ on:
 jobs:
   unit_tests:
     runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: .
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -19,7 +21,7 @@ jobs:
       - name: Install dependencies and run tests
         run: |
           pip install -r services/catalog/requirements.txt pytest
-          pytest -q services/catalog/tests
+          python -m pytest -q services/catalog/tests
 
   gitleaks_scan:
     runs-on: ubuntu-latest
