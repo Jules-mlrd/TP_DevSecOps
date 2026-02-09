@@ -10,8 +10,9 @@ Il est prêt à être présenté (architecture, pipeline CI/CD, contrôles de s�
 - `services/catalog_vuln` : version vulnérable du microservice (à utiliser sur une branche `vuln-demo`).
 - `monitoring/` : scripts `smoke.sh` et `supervision.sh` exécutés en CI.
 - `compose.staging.yml` : environnement Docker Compose pour le staging.
-- `.gitlab-ci.yml` : pipeline GitLab avec tests, scanners sécurité, déploiement et supervision.
-- `docs/TP-DevSecOps.md` : document du TP (copier le contenu de `docs/Ex.md` si besoin).
+- `.gitlab-ci.yml` : pipeline GitLab avec tests, scanners sécurité, déploiement et supervision (option GitLab).
+- `.github/workflows/ci.yml` : pipeline GitHub Actions équivalente (option GitHub).
+- `docs/TP-DevSecOps.md` : document du TP.
 
 ### Lancer le projet en local (staging)
 

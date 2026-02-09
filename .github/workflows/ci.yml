@@ -1,0 +1,139 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  unit_tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies and run tests
+        run: |
+          pip install -r services/catalog/requirements.txt pytest
+          pytest -q services/catalog/tests
+
+  gitleaks_scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Gitleaks scan
+        uses: gitleaks/gitleaks-action@v2
+        with:
+          args: detect --no-git -v
+
+  semgrep_sast:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run Semgrep
+        uses: returntocorp/semgrep-action@v1
+        with:
+          config: .semgrep.yml
+
+  trivy_fs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Trivy filesystem scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          format: "table"
+          output: "trivy-fs.txt"
+
+      - name: Upload Trivy FS report
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-fs
+          path: trivy-fs.txt
+
+  trivy_image:
+    runs-on: ubuntu-latest
+    needs: [unit_tests]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build Docker images for scanning
+        run: |
+          docker build -t catalog:latest services/catalog
+          docker build -t api-gateway:latest services/api-gateway
+
+      - name: Trivy image scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: image
+          image-ref: "catalog:latest"
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          format: "table"
+          output: "trivy-image-catalog.txt"
+
+      - name: Trivy image scan (api-gateway)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: image
+          image-ref: "api-gateway:latest"
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          format: "table"
+          output: "trivy-image-api-gateway.txt"
+
+      - name: Upload Trivy image reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-images
+          path: |
+            trivy-image-catalog.txt
+            trivy-image-api-gateway.txt
+
+  deploy_staging_and_supervision:
+    runs-on: ubuntu-latest
+    needs:
+      - unit_tests
+      - gitleaks_scan
+      - semgrep_sast
+      - trivy_fs
+      - trivy_image
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build and start staging with Docker Compose
+        run: docker compose -f compose.staging.yml up -d --build
+
+      - name: Wait for services to be healthy
+        run: |
+          sleep 20
+          curl -fsS http://localhost:5001/health
+          curl -fsS http://localhost:5000/health
+
+      - name: Run smoke and supervision scripts
+        run: |
+          chmod +x monitoring/smoke.sh monitoring/supervision.sh
+          BASE_URL=http://localhost:5000 bash monitoring/smoke.sh
+          BASE_URL=http://localhost:5000 bash monitoring/supervision.sh
+
+      - name: Upload smoke.json artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-json
+          path: smoke.json
+
