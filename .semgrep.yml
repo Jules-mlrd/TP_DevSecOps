@@ -1,0 +1,8 @@
+rules:
+  - id: flask-debug
+    patterns:
+      - pattern: app.run(..., debug=True, ...)
+    message: "Flask debug mode enabled"
+    severity: ERROR
+    languages: [python]
+

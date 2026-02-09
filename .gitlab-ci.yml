@@ -1,0 +1,82 @@
+stages: [test, security, build, deploy, supervision]
+
+variables:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PIP_NO_CACHE_DIR: "1"
+
+unit_tests:
+  stage: test
+  image: python:3.11
+  script:
+    - pip install -r services/catalog/requirements.txt pytest
+    - pytest -q services/catalog/tests
+  artifacts:
+    when: always
+    paths: [".pytest_cache/"]
+
+gitleaks_scan:
+  stage: security
+  image: zricethezav/gitleaks:v8.18.4
+  script:
+    - gitleaks detect --no-git -v
+
+semgrep_sast:
+  stage: security
+  image: returntocorp/semgrep:1.92.0
+  script:
+    - semgrep --config .semgrep.yml --error --verbose
+
+trivy_fs:
+  stage: security
+  image: aquasec/trivy:0.54.1
+  script:
+    - trivy fs --exit-code 1 --severity CRITICAL,HIGH --no-progress .
+
+build_images:
+  stage: build
+  image: docker:24.0.7
+  services:
+    - docker:24.0.7-dind
+  variables:
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_TLS_CERTDIR: ""
+  script:
+    - docker build -t catalog:latest services/catalog
+    - docker build -t api-gateway:latest services/api-gateway
+
+trivy_image:
+  stage: security
+  image: aquasec/trivy:0.54.1
+  needs:
+    - job: build_images
+      artifacts: false
+  script:
+    - trivy image --exit-code 1 --severity CRITICAL,HIGH --no-progress catalog:latest
+    - trivy image --exit-code 1 --severity CRITICAL,HIGH --no-progress api-gateway:latest
+
+deploy_staging:
+  stage: deploy
+  image: docker:24.0.7
+  services:
+    - docker:24.0.7-dind
+  variables:
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_TLS_CERTDIR: ""
+  script:
+    - docker compose -f compose.staging.yml up -d --build
+
+supervision:
+  stage: supervision
+  image: curlimages/curl:8.10.1
+  needs:
+    - job: deploy_staging
+      artifacts: false
+  script:
+    - apk add --no-cache bash
+    - chmod +x monitoring/smoke.sh monitoring/supervision.sh
+    - BASE_URL=http://api-gateway:5000 bash monitoring/smoke.sh
+    - BASE_URL=http://api-gateway:5000 bash monitoring/supervision.sh
+  artifacts:
+    when: always
+    paths: ["smoke.json"]
+
