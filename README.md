@@ -80,14 +80,13 @@ Pour suivre exactement le scénario du sujet :
    - Sur `main`, garder le code actuel dans `services/catalog/app.py` et les tests dans `services/catalog/tests/test_catalog.py`.
    - Résultat attendu : **pipeline verte** (tous les jobs passent, y compris les scanners et la supervision).
 
-Pendant la soutenance, tu peux montrer :
+à montrer :
 
 - Le pipeline `.gitlab-ci.yml` et les stages (`test`, `security`, `build`, `deploy`, `supervision`).
 - Les jobs de sécurité (Gitleaks, Semgrep, Trivy fs, Trivy image) et leurs gates.
 - Le staging lancé automatiquement, puis les logs de `smoke.sh` / `supervision.sh` (artefact `smoke.json`).
 
-### Résumé des 4 parties du TP (pour la soutenance)
-
+### Résumé des 4 parties du TP 
 - **Partie 1 – Description du système**
 
   - Application composée de **deux microservices Flask** : `api-gateway` (point d’entrée HTTP) et `catalog` (catalogue produit simple).
