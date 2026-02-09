@@ -189,3 +189,135 @@
   - Ajouter un scan d'images Docker (par ex. `trivy`) après la construction des images.
   - Intégrer des tableaux de bord de monitoring (Prometheus/Grafana) et une alerte sur l'échec des scripts de supervision.
 
+### Annexe A — Détails d'implémentation
+
+#### A.1 Microservices et endpoints
+
+- **`services/api-gateway/app.py`**  
+  - Application Flask jouant le rôle d’API Gateway.  
+  - Endpoints principaux :
+    - `GET /health` : renvoie un JSON `{ "status": "ok", "service": "api-gateway" }`, utilisé pour :
+      - les healthchecks Docker,
+      - les scripts de supervision,
+      - les tests manuels (curl / navigateur).
+    - `GET /items` : endpoint exposé aux clients qui :
+      - appelle le service `catalog` via `requests.get(CATALOG_BASE_URL + "/items")`,
+      - renvoie la réponse JSON du catalogue au client final,
+      - renvoie `503` avec `{ "error": "catalog_unavailable" }` si le catalogue ne répond pas (gestion de la dépendance).
+  - La variable d’environnement `CATALOG_BASE_URL` est utilisée pour injecter l’URL du service `catalog` (par défaut `http://catalog:5000` en staging).
+
+- **`services/catalog/app.py`**  
+  - Application Flask simple qui simule un catalogue de produits en mémoire.  
+  - Endpoints :
+    - `GET /health` : renvoie `{ "status": "ok", "service": "catalog" }`.  
+    - `GET /items` : renvoie une liste d’objets `{id, name, price}` stockés dans une liste Python `CATALOG_ITEMS`.  
+    - `POST /discount` : prend un JSON `{ "pct": 10 }` et applique une réduction sur le premier produit de la liste :
+      - lit `pct` dans le body JSON,
+      - calcule `new_price = price * (100 - pct) / 100`,
+      - renvoie `{ "new_price": <valeur> }` avec HTTP 200.  
+    - Cet endpoint `/discount` est au cœur du scénario de test unitaire rouge/vert évoqué dans l’énoncé (branche vulnérable vs corrigée).
+
+#### A.2 Docker et environnement de staging
+
+- **Images Docker des microservices**  
+  - `services/api-gateway/Dockerfile` et `services/catalog/Dockerfile` :
+    - Basées sur `python:3.11-slim`.
+    - Installation des dépendances à partir de `requirements.txt` (`Flask`, `requests`, `gunicorn`).
+    - Installation de `curl` pour permettre les healthchecks Docker (`curl -f http://localhost:5000/health`).
+    - Lancement de l’application avec `gunicorn app:app -b 0.0.0.0:5000`.
+
+- **`compose.staging.yml`**  
+  - Définit l’environnement complet de staging avec deux services :
+    - `catalog` :
+      - `build: ./services/catalog`.
+      - `ports: "5001:5000"` pour exposer le service sur l’hôte.
+      - `environment: FLASK_ENV=production`.
+      - `healthcheck` :
+        - `test: ["CMD", "curl", "-f", "http://localhost:5000/health"]`.
+        - `interval: 10s`, `timeout: 3s`, `retries: 5`.
+    - `api-gateway` :
+      - `build: ./services/api-gateway`.
+      - `ports: "5000:5000"`.
+      - `environment` : `CATALOG_BASE_URL=http://catalog:5000`.
+      - `depends_on` sur `catalog` avec condition `service_healthy` :
+        - garantit que `api-gateway` ne démarre qu’une fois `catalog` sain.
+      - `healthcheck` identique sur `http://localhost:5000/health`.
+  - Un seul `docker compose -f compose.staging.yml up -d --build` permet de démarrer tout l’environnement de démonstration.
+
+#### A.3 CI/CD GitHub Actions
+
+- **Workflow `ci.yml`** (équivalent de la structure proposée dans l’énoncé, mais adapté à GitHub Actions) :
+  - **Job `unit_tests`** :
+    - Runners `ubuntu-latest`.
+    - Installe Python 3.11.
+    - `pip install -r services/catalog/requirements.txt pytest`.
+    - Définit `PYTHONPATH=.` pour que `from services.catalog.app import app` fonctionne.
+    - Lance `python -m pytest -q services/catalog/tests`.
+  - **Job `gitleaks_scan`** :
+    - Utilise `gitleaks/gitleaks-action@v2`.
+    - Commande `gitleaks detect --no-git -v` pour scanner le contenu du repo à la recherche de secrets.
+  - **Job `semgrep_sast`** :
+    - Utilise `returntocorp/semgrep-action@v1` avec la config `.semgrep.yml`.
+    - Actuellement, une règle exemple (`flask-debug`) détecte `app.run(..., debug=True, ...)`, mais la config est extensible à d’autres patterns (SQLi, command injection…).
+  - **Job `trivy_fs`** :
+    - Utilise `aquasecurity/trivy-action` en mode `fs` (scan du filesystem).
+    - Paramètres : `severity: CRITICAL,HIGH`, `exit-code: "1"` → la présence d’au moins une vulnérabilité HIGH/CRITICAL fait échouer le job.
+    - Produit un rapport texte `trivy-fs.txt` uploadé en artefact.
+  - **Job `trivy_image`** :
+    - Dépend de `unit_tests`.
+    - Construit les images Docker `catalog:latest` et `api-gateway:latest`.
+    - Scanne chaque image avec Trivy (`scan-type: image`, sévérité HIGH/CRITICAL, `exit-code: "1"`).
+    - Upload les rapports en artefacts (`trivy-image-catalog.txt`, `trivy-image-api-gateway.txt`).
+  - **Job `deploy_staging_and_supervision`** :
+    - Ne s’exécute que si tous les jobs précédents (`unit_tests`, `gitleaks_scan`, `semgrep_sast`, `trivy_fs`, `trivy_image`) sont verts.
+    - Démarre le staging via `docker compose -f compose.staging.yml up -d --build`.
+    - Attends quelques secondes, puis vérifie les endpoints `/health` des deux services (`curl -fsS http://localhost:5001/health` et `/5000/health`).
+    - Rend les scripts exécutables, puis lance :
+      - `BASE_URL=http://localhost:5000 bash monitoring/smoke.sh`.
+      - `BASE_URL=http://localhost:5000 bash monitoring/supervision.sh`.
+    - Upload `smoke.json` comme artefact pour garder une trace du smoke test.
+
+#### A.4 Scripts de smoke test et supervision
+
+- **`monitoring/smoke.sh`** :
+  - Active un mode strict : `set -euo pipefail` (échec immédiat en cas d’erreur).
+  - Lit l’URL de base dans `BASE_URL` (par défaut `http://localhost:5001`).
+  - Appelle `curl -fsS "$BASE_URL/health"` :
+    - `-f` : échoue si code HTTP ≥ 400.
+    - `-sS` : mode silencieux mais garde les erreurs.
+  - Sauvegarde la réponse JSON dans `smoke.json` via `tee`, ce qui permet :
+    - de vérifier manuellement le contenu,
+    - de conserver le fichier comme artefact CI.
+
+- **`monitoring/supervision.sh`** :
+  - Même mode strict (`set -euo pipefail`).
+  - Boucle `for i in $(seq 1 10); do ... done` pour envoyer **10 requêtes** vers `"$BASE_URL/health"`.
+  - Pour chaque requête :
+    - `curl -s -o /dev/null -w "%{http_code}"` récupère uniquement le code HTTP.
+    - Si le code ≠ 200, le script affiche un message d’erreur et `exit 1`.
+    - Sinon, il attend 1 seconde avant la requête suivante.
+  - À la fin, si toutes les requêtes sont passées : affiche `"OK: supervision checks passed"`.
+  - Ce script joue le rôle de **mini DAST très basique** centré sur la disponibilité (codes HTTP et stabilité).
+
+#### A.5 Branches `main` et `vuln-demo`
+
+- **Branche `main` (corrigée)** :
+  - Contient le code propre dans `services/catalog/app.py` (pas de debug Flask, pas de vulnérabilités évidentes, endpoint `/discount` corrigé).
+  - Les tests unitaires de `services/catalog/tests/test_catalog.py` sont verts (`3 passed`).
+  - Les scanners (`gitleaks`, `semgrep`, `trivy_fs`, `trivy_image`) permettent de démontrer qu’aucune faille critique simple n’est détectée sur cet état du code.
+  - Le staging est déployé et les scripts de supervision sont exécutés avec succès (pipeline quasi intégralement verte, à l’exception possible de Trivy image selon l’état du registre d’images).
+
+- **Branche `vuln-demo` (vulnérable)** :
+  - Sert de **support pédagogique** pour montrer la détection des failles :
+    - secrets en dur (`SECRET_KEY`, `ADMIN_TOKEN`),
+    - injections SQL/commandes,
+    - path traversal sur les fichiers,
+    - endpoint `/discount` buggé qui déclenche une erreur serveur,
+    - debug Flask activé.
+  - Sur cette branche, plusieurs jobs de la pipeline échouent intentionnellement :
+    - `unit_tests` (erreur sur `/discount`),
+    - `semgrep_sast` (détection de mauvaises pratiques),
+    - potentiellement Trivy et/ou Gitleaks selon le code conservé.
+  - Cela illustre clairement le **avant / après** attendu par le TP :
+    - pipeline rouge sur `vuln-demo` → gate de sécurité qui bloque,
+    - pipeline verte sur `main` → code et configuration remédiés.
