@@ -1,5 +1,8 @@
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, request, g
 import os
+import time
+import uuid
+import json
 
 
 app = Flask(__name__)
@@ -9,6 +12,58 @@ CATALOG_ITEMS = [
     {"id": 1, "name": "Item A", "price": 10.0},
     {"id": 2, "name": "Item B", "price": 20.0},
 ]
+
+
+SERVICE_NAME = "catalog"
+
+
+@app.before_request
+def _before_request_logging() -> None:
+    """
+    Store the start time and a request id for the incoming request.
+    If the client provided X-Request-Id, reuse it, otherwise generate a UUID.
+    """
+    g.t0 = time.time()
+    incoming_rid = request.headers.get("X-Request-Id")
+    g.request_id = incoming_rid if incoming_rid else str(uuid.uuid4())
+
+
+@app.after_request
+def _after_request_logging(response):
+    """
+    Log one JSON line per request with basic HTTP information and latency.
+    Also propagate X-Request-Id back to the client.
+    """
+    t0 = getattr(g, "t0", None)
+    latency_ms = None
+    if t0 is not None:
+        latency_ms = int((time.time() - t0) * 1000)
+
+    request_id = getattr(g, "request_id", None)
+    if request_id is None:
+        request_id = request.headers.get("X-Request-Id") or str(uuid.uuid4())
+
+    # Truncate query string to avoid logging too much / sensitive data
+    query_string = request.query_string.decode("utf-8", errors="replace")
+    if len(query_string) > 200:
+        query_string = query_string[:200]
+
+    log_record = {
+        "ts": time.time(),
+        "level": "INFO",
+        "service": SERVICE_NAME,
+        "request_id": request_id,
+        "method": request.method,
+        "path": request.path,
+        "status": response.status_code,
+        "latency_ms": latency_ms,
+        "query_string": query_string,
+    }
+    app.logger.info(json.dumps(log_record, ensure_ascii=False))
+
+    # Return the request id to the caller
+    response.headers["X-Request-Id"] = request_id
+    return response
 
 
 @app.route("/health", methods=["GET"])

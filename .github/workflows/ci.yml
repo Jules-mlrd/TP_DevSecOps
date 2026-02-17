@@ -139,3 +139,26 @@ jobs:
           name: smoke-json
           path: smoke.json
 
+  runtime_gate:
+    runs-on: ubuntu-latest
+    needs:
+      - deploy_staging_and_supervision
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build and start staging with Docker Compose
+        run: docker compose -f compose.staging.yml up -d --build
+
+      - name: Run runtime log gate
+        run: |
+          chmod +x monitoring/log_gate.sh monitoring/traffic.sh
+          BASE_URL=http://localhost:5001 SERVICE=catalog bash monitoring/log_gate.sh
+
+      - name: Upload log gate reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-reports
+          path: reports/
+
