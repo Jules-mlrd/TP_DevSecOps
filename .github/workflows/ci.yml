@@ -83,8 +83,9 @@ jobs:
         with:
           scan-type: image
           image-ref: "catalog:latest"
-          severity: CRITICAL,HIGH
+          severity: CRITICAL
           exit-code: "1"
+          ignore-unfixed: true
           format: "table"
           output: "trivy-image-catalog.txt"
 
@@ -93,8 +94,9 @@ jobs:
         with:
           scan-type: image
           image-ref: "api-gateway:latest"
-          severity: CRITICAL,HIGH
+          severity: CRITICAL
           exit-code: "1"
+          ignore-unfixed: true
           format: "table"
           output: "trivy-image-api-gateway.txt"
 

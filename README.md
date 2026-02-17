@@ -138,5 +138,76 @@ Pour suivre exactement le scénario du sujet :
     - **Trivy image** pour le scan des images Docker (`trivy_image`).
   - Chaque scanner est configuré comme **gate** : dès qu’il trouve des findings **HIGH/CRITICAL** ou des patterns interdits, le job échoue et bloque le déploiement.
   - La démonstration avant/après est faite avec :
-    - Branche **`vuln-demo`** → pipeline rouge (secrets + failles + test `/discount` cassé).
-    - Branche **`main`** → pipeline verte après correction (tests verts, scanners OK, staging + supervision qui passent).
+  - Branche **`vuln-demo`** → pipeline rouge (secrets + failles + test `/discount` cassé).
+  - Branche **`main`** → pipeline verte après correction (tests verts, scanners OK, staging + supervision qui passent).
+
+### TP2 – Supervision runtime basée sur les logs
+
+Le TP2 complète le TP1 en ajoutant une **gate de supervision post‑déploiement** qui se base sur des **logs applicatifs JSON** et un **générateur de trafic**, exécutés automatiquement dans la CI.
+
+- **Partie A – Vérification du staging**
+
+  - On réutilise l’environnement `compose.staging.yml` pour démarrer un staging propre :
+    - `docker compose -f compose.staging.yml down -v`
+    - `docker compose -f compose.staging.yml up -d --build`
+  - Les endpoints de santé :
+    - `http://localhost:5001/health` (service `catalog`)
+    - `http://localhost:5000/health` (service `api-gateway`)
+  - servent de base aux scripts de supervision et à la gate runtime.
+
+- **Partie B – Logs JSON + Request‑Id**
+
+  - Dans `services/catalog/app.py` et `services/api-gateway/app.py`, un **middleware Flask** (`before_request` / `after_request`) a été ajouté :
+    - Si le client fournit `X-Request-Id`, il est **conservé** ; sinon, un **UUID** est généré.
+    - Le header `X-Request-Id` est **renvoyé dans chaque réponse** pour permettre la corrélation.
+    - Chaque requête produit **une ligne JSON** loggée sur stdout, avec au minimum :
+      - `ts`, `level`, `service`, `request_id`, `method`, `path`, `status`, `latency_ms`, `query_string` (tronquée à 200 caractères).
+  - Ces logs structurés sont ensuite récupérés par Docker (`docker compose logs`) et consommés par les scripts du TP2.
+
+- **Partie C – Générateur de trafic (`monitoring/traffic.sh`)**
+
+  - Le script `monitoring/traffic.sh` envoie un **trafic reproductible** vers le staging :
+    - **Trafic normal** :
+      - 30 requêtes sur `"$BASE_URL/health"` pour vérifier la disponibilité.
+      - 1 requête sur `"$BASE_URL/items"` pour exercer le code métier.
+    - **Mode suspect (optionnel)** activé avec `SUSPECT_MODE=1` :
+      - Requêtes sur des chemins / paramètres suspects (`../`, `cmd=`) pour tester les détections.
+  - Il sert à **alimenter les logs** avec un volume suffisant pour calculer des métriques (taux de 5xx, latence p95, patterns anormaux).
+
+- **Partie D – Calcul de métriques (`monitoring/log_metrics.py`)**
+
+  - Le script Python `monitoring/log_metrics.py` lit un fichier **JSONL** (1 JSON par ligne) et produit un **rapport agrégé** :
+    - Calcul de `count_5xx` (nombre de réponses HTTP ≥ 500).
+    - Calcul de la **latence p95** (`p95_latency_ms`) à partir du champ `latency_ms`.
+    - Détection de patterns simples dans les paramètres de requête :
+      - `patterns.path_traversal_hits` : nombre de requêtes contenant `../`.
+      - `patterns.cmd_param_hits` : nombre de requêtes contenant `cmd=`.
+  - Le rapport est écrit dans `reports/log_report.json` et affiché en sortie, ce qui permet d’expliquer facilement le comportement observé en staging.
+
+- **Partie E – Gate runtime sur les logs (`monitoring/log_gate.sh`)**
+
+  - Le script `monitoring/log_gate.sh` orchestre un **contrôle complet après déploiement** :
+    1. **Smoke + supervision** : exécute `monitoring/smoke.sh` puis `monitoring/supervision.sh` sur le `BASE_URL` fourni.
+    2. **Trafic** : appelle `monitoring/traffic.sh` pour générer du trafic normal (et éventuellement suspect).
+    3. **Extraction des logs** :
+       - Récupère les logs Docker du service (`SERVICE`, par défaut `catalog`) depuis un marqueur temporel `START_TS` (UTC) propre au run.
+       - Filtre uniquement les lignes JSON vers `reports/${SERVICE}_logs.jsonl`.
+    4. **Calcul des métriques** : appelle `python monitoring/log_metrics.py ...` pour produire `reports/log_report.json`.
+    5. **Application des seuils** :
+       - Variables configurables : `MAX_5XX` (par défaut 0), `MAX_P95_MS` (400 ms), `MAX_TRAV` (0).
+       - Le script échoue (`exit 1`) si :
+         - `count_5xx > MAX_5XX` (trop de 5xx),
+         - ou `p95_latency_ms > MAX_P95_MS` (latence trop élevée),
+         - ou `path_traversal_hits > MAX_TRAV` (trafic suspect détecté).
+  - Cette gate transforme le staging en **contrôle qualité runtime** : un déploiement n’est considéré comme valide que si les métriques restent sous les seuils définis.
+
+- **Partie F – Intégration CI de la gate runtime**
+
+  - Le workflow GitHub Actions (`.github/workflows/ci.yml`) a été étendu avec un job `runtime_gate` :
+    - **Dépendances** : il s’exécute après le job `deploy_staging_and_supervision` (tests, scanners et déploiement déjà passés).
+    - **Actions** :
+      - Redémarre/garantit le staging avec `docker compose -f compose.staging.yml up -d --build`.
+      - Lance `monitoring/log_gate.sh` avec `BASE_URL=http://localhost:5001` et `SERVICE=catalog`.
+    - **Artefacts** :
+      - Le répertoire `reports/` (logs bruts + rapport JSON) est uploadé comme artefact `log-reports`, ce qui permet d’analyser facilement un échec de la gate.
+  - Au final, la CI ne se contente plus de scanner le code : elle **observe le comportement réel** de l’application en staging, sur du trafic automatisé, avant de considérer le déploiement comme acceptable.
