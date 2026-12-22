@@ -1,5 +1,7 @@
 ## TP DevSecOps – Microservices & Sécurité
 
+*[English version](README.md)*
+
 Ce dépôt contient l'implémentation complète du TP DevSecOps du cours de l'ESME (énoncé non inclus).
 Il est prêt à être présenté (architecture, pipeline CI/CD, contrôles de sécurité et démonstration avant/après).
 
