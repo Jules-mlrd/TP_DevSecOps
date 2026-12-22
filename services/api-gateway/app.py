@@ -4,9 +4,20 @@ import requests
 import time
 import uuid
 import json
+import logging
+import sys
 
 
 app = Flask(__name__)
+
+# Partie B : une ligne JSON brute par requête sur stdout. Sans ce réglage, le logger de Flask
+# n'émet rien sous le niveau WARNING en production (gunicorn) et préfixe chaque ligne,
+# ce qui empêche la gate d'exécution (monitoring/log_gate.sh) de retrouver les logs.
+_json_handler = logging.StreamHandler(sys.stdout)
+_json_handler.setFormatter(logging.Formatter("%(message)s"))
+app.logger.handlers = [_json_handler]
+app.logger.setLevel(logging.INFO)
+app.logger.propagate = False
 
 
 CATALOG_BASE_URL = os.getenv("CATALOG_BASE_URL", "http://catalog:5000")
