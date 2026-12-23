@@ -1,5 +1,5 @@
 <p align="center">
-  <img src=".github/assets/banner.jpg" alt="DevSecOps pipeline: two Flask microservices behind security and runtime gates" width="100%">
+  <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/banner-dark.webp"><img src=".github/assets/banner-light.webp" alt="DevSecOps pipeline: two Flask microservices behind security and runtime gates" width="100%"></picture>
 </p>
 
 My implementation of the **DevSecOps lab** of the ESME engineering course (the assignment itself is not included).
